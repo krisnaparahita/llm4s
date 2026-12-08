@@ -114,6 +114,46 @@ class EnvCheckPoliciesSpec extends AnyFunSpec with Matchers {
     }
   }
 
+  describe("Unreadable numeric limits") {
+    val valid = Map(
+      "LLM_PROVIDER" -> "openai",
+      "LLM_MODEL"    -> "gpt-4o-mini",
+      "LLM_REGION"   -> "eastus"
+    )
+    val options = EnvCheckPolicies.Options(env = "prod", preset = "prod-safe")
+
+    def exitCode(extra: (String, String)*): Int = EnvCheckPolicies.run(options, (valid ++ extra).get)
+
+    it("should exit with 1 for a reasoning budget that is not a number") {
+      exitCode("LLM_REASONING_BUDGET" -> "50k") shouldBe 1
+    }
+
+    it("should exit with 1 for max tokens that do not fit an Int") {
+      exitCode("LLM_MAX_TOKENS" -> "99999999999") shouldBe 1
+    }
+
+    it("should exit with 1 for negative max tokens") {
+      exitCode("LLM_MAX_TOKENS" -> "-1") shouldBe 1
+    }
+
+    it("should accept a number with surrounding spaces") {
+      exitCode("LLM_MAX_TOKENS" -> " 2048 ") shouldBe 0
+    }
+
+    it("should behave as before when neither variable is set or both are blank") {
+      exitCode() shouldBe 0
+      exitCode("LLM_MAX_TOKENS" -> "", "LLM_REASONING_BUDGET" -> "  ") shouldBe 0
+    }
+
+    it("should name each unreadable variable and its value") {
+      val env = Map("LLM_MAX_TOKENS" -> "8k", "LLM_REASONING_BUDGET" -> "-5")
+      EnvCheckPolicies.invalidNumbers(env.get) shouldBe List(
+        s"LLM_MAX_TOKENS is '8k': expected a whole number from 0 to ${Int.MaxValue}",
+        s"LLM_REASONING_BUDGET is '-5': expected a whole number from 0 to ${Int.MaxValue}"
+      )
+    }
+  }
+
   describe("Report formatting") {
     it("should produce valid output structure") {
       val result = PolicyEvaluationResult(List(PolicyPass("test-policy")))

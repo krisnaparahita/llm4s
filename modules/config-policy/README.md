@@ -146,6 +146,8 @@ LLM_PROVIDER=openai LLM_MODEL=gpt-4o-mini \
 The exit code is `0` when every policy that ran passed and `1` when one failed. It is `2` for an unknown
 preset, or when every policy in the preset is skipped for the chosen `--env` (for example `--env=production`
 with `prod-safe`, whose policies apply only to `prod`), because then nothing was checked.
+It is also `1`, before any policy runs, when `LLM_MAX_TOKENS` or `LLM_REASONING_BUDGET` is set but is not
+a whole number from `0` to `2147483647`.
 
 ## CI
 

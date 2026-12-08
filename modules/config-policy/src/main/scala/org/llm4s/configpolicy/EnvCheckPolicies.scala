@@ -16,6 +16,10 @@ import java.util.Locale
  *
  * Exit codes: `0` when every evaluated policy passes, `1` when any policy fails, and `2` when the
  * preset is unknown or every policy in it is skipped for the chosen env, so nothing was checked.
+ *
+ * `LLM_MAX_TOKENS` and `LLM_REASONING_BUDGET`, when set and not blank, must be whole numbers from
+ * `0` to `Int.MaxValue`. An unreadable number fails the check with `1` before the preset is
+ * evaluated, rather than being treated as unset.
  */
 object EnvCheckPolicies {
   final case class Options(
@@ -58,6 +62,14 @@ object EnvCheckPolicies {
     )
   }
 
+  /** One message for each numeric limit that is set (not blank) but cannot be read. */
+  private[configpolicy] def invalidNumbers(getEnv: String => Option[String]): List[String] =
+    List("LLM_MAX_TOKENS", "LLM_REASONING_BUDGET").flatMap { key =>
+      getEnv(key)
+        .filter(value => value.trim.nonEmpty && !PolicyBuilder.parseInt(value).exists(_ >= 0))
+        .map(value => s"$key is '$value': expected a whole number from 0 to ${Int.MaxValue}")
+    }
+
   // Note: This CLI tool deliberately reads raw env vars for pre-config validation
   // (before Llm4sConfig is available), which is acceptable for a standalone entry point.
   // scalafix:off DisableSyntax.NoSysEnv
@@ -68,16 +80,23 @@ object EnvCheckPolicies {
         println(s"Unknown preset '${options.preset}'. Available presets: ${DefaultPolicies.listPresets.mkString(", ")}")
         2
       case Some(policies) =>
-        val snapshot = snapshotFromEnv(getEnv)
-        val result   = ConfigPolicyRunner.evaluate(snapshot, options.env, policies)
-        println(ConfigPolicyRunner.formatReport(result, options.verbose))
-        val nothingChecked = result.results.nonEmpty && result.skipped.size == result.results.size
-        if (nothingChecked) {
-          println(s"No policy in preset '${options.preset}' applies to env '${options.env}'; nothing was checked.")
-          2
-        } else if (result.passed) 0
-        else 1
+        val invalid = invalidNumbers(getEnv)
+        if (invalid.nonEmpty) {
+          invalid.foreach(println)
+          1
+        } else evaluate(options, snapshotFromEnv(getEnv), policies)
     }
+
+  private def evaluate(options: Options, snapshot: ConfigSnapshot, policies: List[EnvConfigPolicy]): Int = {
+    val result = ConfigPolicyRunner.evaluate(snapshot, options.env, policies)
+    println(ConfigPolicyRunner.formatReport(result, options.verbose))
+    val nothingChecked = result.results.nonEmpty && result.skipped.size == result.results.size
+    if (nothingChecked) {
+      println(s"No policy in preset '${options.preset}' applies to env '${options.env}'; nothing was checked.")
+      2
+    } else if (result.passed) 0
+    else 1
+  }
 
   def main(args: Array[String]): Unit = {
     val options = parseArgs(args)
