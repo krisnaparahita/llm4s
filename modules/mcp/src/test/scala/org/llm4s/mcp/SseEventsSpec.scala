@@ -18,7 +18,9 @@ class SseEventsSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
         new ByteArrayInputStream(text.getBytes(UTF_8)),
         Deadline.now + 5.seconds,
         5.seconds,
-        "http://h/mcp"
+        "http://h/mcp",
+        "GET",
+        "mcp.sse"
       )
     )(test)
 
@@ -74,4 +76,44 @@ class SseEventsSpec extends AnyFlatSpec with Matchers with EitherValues with Opt
   it should "reject joined data over maxChars even when each data line fits" in withBody(
     "data: ab\ndata: cd\n\n"
   )(body => SseEvents.next(body, maxChars = 4).isLeft shouldBe true)
+
+  "BoundedResponseBody" should "name its own request method and operation in every error" in {
+    def body(stream: java.io.InputStream, deadline: FiniteDuration, max: Int = 4) =
+      new BoundedResponseBody(
+        stream,
+        Deadline.now + deadline,
+        deadline,
+        "http://h/sse?token=secret",
+        "GET",
+        "mcp.sse",
+        max
+      )
+
+    Using.resource(body(new ByteArrayInputStream("0123456789".getBytes(UTF_8)), 5.seconds)) { b =>
+      val message = b.readAll().left.value.message
+      message should startWith("GET http://h/sse")
+      message should include("reply exceeds 4 characters")
+      message should not include "secret"
+    }
+
+    val silent = new java.io.InputStream {
+      private val closedLatch = new java.util.concurrent.CountDownLatch(1)
+      override def read(): Int = {
+        closedLatch.await()
+        throw new java.io.IOException("Stream closed")
+      }
+      override def close(): Unit = closedLatch.countDown()
+    }
+    Using.resource(body(silent, 150.millis)) { b =>
+      val error = b.readLine().left.value
+      error shouldBe a[org.llm4s.error.TimeoutError]
+      error.message should startWith("GET http://h/sse")
+      error.asInstanceOf[org.llm4s.error.TimeoutError].operation shouldBe "mcp.sse"
+    }
+
+    val failing = new java.io.InputStream {
+      override def read(): Int = throw new java.io.IOException("connection reset")
+    }
+    Using.resource(body(failing, 5.seconds))(_.readLine().left.value.message should startWith("GET http://h/sse"))
+  }
 }

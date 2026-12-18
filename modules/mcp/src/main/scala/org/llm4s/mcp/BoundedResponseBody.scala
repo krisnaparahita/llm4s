@@ -36,6 +36,8 @@ import scala.util.control.NonFatal
  * @param deadline when the whole exchange must be over; the request phase counts against it too
  * @param timeout  the configured timeout, for the error's message and `timeoutDuration`
  * @param url      the endpoint, for the error's message (its query string is never included)
+ * @param method   the HTTP method of the request whose body this is (`GET` for an event stream, `POST` for a reply), for error messages
+ * @param operation the transport's operation name (e.g. `mcp.sse`), for a [[org.llm4s.error.TimeoutError TimeoutError]]
  * @param maxChars the most characters [[readAll]] returns, or one [[readLine]] line holds
  */
 final private[mcp] class BoundedResponseBody(
@@ -43,6 +45,8 @@ final private[mcp] class BoundedResponseBody(
   deadline: Deadline,
   timeout: FiniteDuration,
   url: String,
+  method: String,
+  operation: String,
   maxChars: Int = BoundedResponseBody.MaxReplyChars
 ) extends AutoCloseable {
 
@@ -95,7 +99,7 @@ final private[mcp] class BoundedResponseBody(
   /** The error for a reply larger than `maxChars`; also closes the stream, as the rest is never read. */
   private[mcp] def tooLarge(): LLMError = {
     closeStream()
-    SimpleError(s"POST ${HttpFailures.safeEndpoint(url)}: reply exceeds $maxChars characters")
+    SimpleError(s"$method ${HttpFailures.safeEndpoint(url)}: reply exceeds $maxChars characters")
   }
 
   /** Stops the deadline's timer and closes the stream; closing before the end drops the connection. */
@@ -118,18 +122,26 @@ final private[mcp] class BoundedResponseBody(
         case BoundedResponseBody.TooLarge => Left(tooLarge())
         case e: InterruptedException =>
           Thread.currentThread().interrupt()
-          Left(HttpFailures.streamReadError(e, url, timeout))
-        case NonFatal(e) if CancelledError.isCancellation(e) => Left(HttpFailures.streamReadError(e, url, timeout))
+          Left(readFailure(e))
+        case NonFatal(e) if CancelledError.isCancellation(e) => Left(readFailure(e))
         case NonFatal(e) if expired.get()                    => Left(timedOut(Some(e)))
-        case NonFatal(e)                                     => Left(HttpFailures.streamReadError(e, url, timeout))
+        case NonFatal(e)                                     => Left(readFailure(e))
       }
+
+  /** A failed read, named after this body's own request method rather than a fixed one. */
+  private def readFailure(t: Throwable): LLMError =
+    t match {
+      case e if CancelledError.isCancellation(e) => HttpFailures.toLLMError(e, method, url, timeout)
+      case e: java.io.IOException                => HttpFailures.toLLMError(e, method, url, timeout)
+      case e                                     => org.llm4s.error.Safety.fromThrowable(e)
+    }
 
   private def timedOut(cause: Option[Throwable]): LLMError = {
     val endpoint = HttpFailures.safeEndpoint(url)
     TimeoutError(
-      s"POST $endpoint: response timed out after $timeout (the server sent its headers but not a complete reply)",
+      s"$method $endpoint: response timed out after $timeout (the server sent its headers but not a complete reply)",
       timeout,
-      "mcp.streamable-http",
+      operation,
       cause
     ).withContext("endpoint", endpoint)
   }
